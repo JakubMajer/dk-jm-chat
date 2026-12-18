@@ -1,6 +1,7 @@
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { loadMedia } from '../media.js'
 
+const LONG_PRESS_MS = 450
 const timeFmt = new Intl.DateTimeFormat('cs-CZ', { hour: '2-digit', minute: '2-digit' })
 const URL_RE = /(https?:\/\/[^\s]+)/g
 const EMOJI_ONLY_RE = /^(?:\p{Extended_Pictographic}|\p{Emoji_Component}|\s)+$/u
@@ -47,23 +48,75 @@ function Media({ gh, m, onOpen, onMediaLoad }) {
   if (type === 'video') {
     return <video className="media" src={url} controls playsInline preload="metadata" onLoadedMetadata={onMediaLoad} />
   }
-  return <img className="media" src={url} alt="" loading="lazy" onLoad={onMediaLoad} onClick={() => onOpen(url)} />
+  return <img className="media" src={url} alt="" loading="lazy" draggable={false} onLoad={onMediaLoad} onClick={() => onOpen(url)} />
 }
 
-function Message({ m, gh, mine, showHeader, onOpen, onMediaLoad }) {
+/** Long press (touch) or right click (mouse) selects a message. */
+function useLongPress(enabled, onLongPress) {
+  const timer = useRef(null)
+  const fired = useRef(false)
+  if (!enabled) return {}
+  const cancel = () => clearTimeout(timer.current)
+  return {
+    onPointerDown: (e) => {
+      if (e.pointerType === 'mouse') return
+      fired.current = false
+      cancel()
+      timer.current = setTimeout(() => {
+        fired.current = true
+        navigator.vibrate?.(10)
+        onLongPress()
+      }, LONG_PRESS_MS)
+    },
+    onPointerUp: cancel,
+    onPointerLeave: cancel,
+    onPointerCancel: cancel,
+    onContextMenu: (e) => {
+      e.preventDefault()
+      onLongPress()
+    },
+    onClickCapture: (e) => {
+      if (fired.current) {
+        fired.current = false
+        e.preventDefault()
+        e.stopPropagation()
+      }
+    },
+  }
+}
+
+function Message({ m, gh, authorName, mine, canDelete, selected, showHeader, onSelect, onDelete, onOpen, onMediaLoad }) {
+  const [deleting, setDeleting] = useState(false)
+  const [error, setError] = useState('')
+  const press = useLongPress(canDelete, () => onSelect(m.id))
   const hasMedia = Boolean(m.media || m.gif)
   const big = !hasMedia && isEmojiOnly(m.text)
   const time = timeFmt.format(new Date(m.createdAt))
 
+  async function confirmDelete() {
+    setDeleting(true)
+    setError('')
+    try {
+      await onDelete(m)
+    } catch (err) {
+      setError(err.message)
+      setDeleting(false)
+    }
+  }
+
   return (
-    <div className={`msg ${mine ? 'mine' : 'theirs'} ${showHeader ? 'first' : ''}`}>
+    <div className={`msg ${mine ? 'mine' : 'theirs'} ${showHeader ? 'first' : ''} ${selected ? 'selected' : ''}`}>
       {showHeader && (
         <div className="msg-head">
-          <span className="msg-author">{m.name}</span>
+          <span className="msg-author">{authorName}</span>
           <span className="msg-time">{time}</span>
         </div>
       )}
-      <div className={`bubble ${big ? 'bubble-emoji' : ''} ${hasMedia ? 'bubble-media' : ''}`} title={time}>
+      <div
+        className={`bubble ${big ? 'bubble-emoji' : ''} ${hasMedia ? 'bubble-media' : ''} ${canDelete ? 'pressable' : ''}`}
+        title={time}
+        {...press}
+      >
         {hasMedia && <Media gh={gh} m={m} onOpen={onOpen} onMediaLoad={onMediaLoad} />}
         {m.text && (
           <div className="msg-text">
@@ -71,6 +124,15 @@ function Message({ m, gh, mine, showHeader, onOpen, onMediaLoad }) {
           </div>
         )}
       </div>
+      {selected && (
+        <div className="msg-actions">
+          <button className="btn btn-ghost btn-sm" onClick={() => onSelect(null)} disabled={deleting}>Zrušit</button>
+          <button className="btn btn-danger btn-sm" onClick={confirmDelete} disabled={deleting}>
+            {deleting ? 'Mažu…' : '🗑 Smazat'}
+          </button>
+        </div>
+      )}
+      {selected && error && <p className="error small">{error}</p>}
     </div>
   )
 }

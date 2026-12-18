@@ -1,10 +1,12 @@
 /*
- * Storage layout in the data repository (one commit per file):
+ * Storage layout in the data repository (one commit per change):
+ *   profiles.json                                who is who: { people: { <id>: { name, aliases } } }
  *   messages/YYYY/MM/DD/<timestamp>-<id>.json   one chat message
  *   media/YYYY/MM/<id>.<ext>                     uploaded photo / video / GIF
  *
- * The message JSON is also embedded in its commit message, so the whole chat
- * can be read from the commit list without downloading the files one by one.
+ * Every commit made by the app carries a JSON record in its commit message,
+ * so the whole chat (messages, deletions, profile changes) is read from the
+ * commit list without downloading the files one by one.
  */
 
 const VERSION = 1
@@ -18,10 +20,11 @@ export function mediaPath(id, createdAt, ext) {
   return `media/${createdAt.slice(0, 4)}/${createdAt.slice(5, 7)}/${id}.${ext}`
 }
 
-export function newMessage({ name, text, media, gif }) {
+export function newMessage({ author, name, text, media, gif }) {
   return {
     v: VERSION,
     id: crypto.randomUUID(),
+    authorId: author,
     name,
     text: text || '',
     media: media || null,
@@ -37,18 +40,36 @@ function preview(msg) {
   return '[obrázek]'
 }
 
+const withRecord = (subject, record) => `${subject}\n\n${JSON.stringify(record)}`
+
 export function commitMessage(msg) {
-  return `💬 ${msg.name}: ${preview(msg)}\n\n${JSON.stringify(msg)}`
+  return withRecord(`💬 ${msg.name}: ${preview(msg)}`, msg)
 }
 
+export function deleteCommitMessage(msg, byName) {
+  return withRecord(`🗑 ${byName} smazal(a) zprávu: ${preview(msg)}`, {
+    v: VERSION,
+    type: 'delete',
+    id: msg.id,
+    createdAt: new Date().toISOString(),
+  })
+}
+
+export function profileCommitMessage(subject) {
+  return withRecord(`👤 ${subject}`, { v: VERSION, type: 'profile', createdAt: new Date().toISOString() })
+}
+
+/** Returns { type: 'message' | 'delete' | 'profile', ... } or null for commits not made by the app. */
 export function parseCommit(commit) {
   const text = commit.commit?.message ?? ''
   const i = text.indexOf('\n\n{')
   if (i < 0) return null
   try {
-    const msg = JSON.parse(text.slice(i + 2))
-    if (msg.v !== VERSION || !msg.id || !msg.createdAt) return null
-    return { ...msg, sha: commit.sha }
+    const rec = JSON.parse(text.slice(i + 2))
+    if (rec.v !== VERSION || !rec.createdAt) return null
+    if (rec.type === 'delete') return rec.id ? rec : null
+    if (rec.type === 'profile') return rec
+    return rec.id ? { ...rec, type: 'message', sha: commit.sha } : null
   } catch {
     return null
   }

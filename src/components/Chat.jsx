@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { blobToBase64 } from '../github.js'
 import { prepareFile, seedMedia } from '../media.js'
-import { commitMessage, mediaPath, messagePath, newMessage, parseCommit } from '../messages.js'
+import { commitMessage, deleteCommitMessage, mediaPath, messagePath, newMessage, parseCommit } from '../messages.js'
+import { loadProfiles, resolveAuthor } from '../profiles.js'
 import Composer from './Composer.jsx'
 import Message from './Message.jsx'
+import Settings from './Settings.jsx'
 
 const FIRST_PAGE = 100
 const POLL_PAGE = 50
@@ -25,13 +27,17 @@ function dayLabel(date) {
 
 const byTime = (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
 
-export default function Chat({ gh, me, onSettings, onLogout }) {
+export default function Chat({ gh, me, onNameChange, onChangeToken, onLogout }) {
   const [messages, setMessages] = useState([])
+  const [deleted, setDeleted] = useState(() => new Set())
+  const [people, setPeople] = useState({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [hasOlder, setHasOlder] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [lightbox, setLightbox] = useState(null)
+  const [selected, setSelected] = useState(null)
+  const [showSettings, setShowSettings] = useState(false)
 
   const listRef = useRef(null)
   const stickRef = useRef(true)
@@ -43,40 +49,59 @@ export default function Chat({ gh, me, onSettings, onLogout }) {
   const readyRef = useRef(false)
   const unreadRef = useRef(0)
 
+  const myName = people[me.id]?.name ?? me.name
+
+  const refreshProfiles = useCallback(async () => {
+    const p = await loadProfiles(gh)
+    setPeople(p)
+    return p
+  }, [gh])
+
+  // Keep the cached name in settings in step with profiles.json (e.g. renamed on another device).
+  useEffect(() => {
+    const current = people[me.id]?.name
+    if (current && current !== me.name) onNameChange(current)
+  }, [people, me.id, me.name, onNameChange])
+
+  /** Applies a batch of commits; returns the newly seen chat messages. */
   const absorb = useCallback((commits) => {
+    const records = []
     commits.forEach((c) => {
       knownShasRef.current.add(c.sha)
       const d = c.commit?.committer?.date
       if (d && (!oldestDateRef.current || d < oldestDateRef.current)) oldestDateRef.current = d
+      const rec = parseCommit(c)
+      if (rec) records.push(rec)
     })
-    const incoming = commits.map(parseCommit).filter(Boolean)
-    if (!incoming.length) return []
-    setMessages((prev) => {
-      const ids = new Set(prev.map((m) => m.id))
-      const added = incoming.filter((m) => !ids.has(m.id))
-      return added.length ? [...prev, ...added].sort(byTime) : prev
-    })
-    return incoming
+    const incoming = records.filter((r) => r.type === 'message')
+    const removals = records.filter((r) => r.type === 'delete').map((r) => r.id)
+    if (removals.length) setDeleted((prev) => new Set([...prev, ...removals]))
+    if (incoming.length) {
+      setMessages((prev) => {
+        const ids = new Set(prev.map((m) => m.id))
+        const added = incoming.filter((m) => !ids.has(m.id))
+        return added.length ? [...prev, ...added].sort(byTime) : prev
+      })
+    }
+    return { incoming, profileChanged: records.some((r) => r.type === 'profile') }
   }, [])
-
-  const fail = useCallback((err) => setError(err), [])
 
   // Initial load
   useEffect(() => {
     let cancelled = false
-    gh.listCommits({ perPage: FIRST_PAGE })
-      .then(({ commits }) => {
+    Promise.all([gh.listCommits({ perPage: FIRST_PAGE }), refreshProfiles()])
+      .then(([{ commits }]) => {
         if (cancelled) return
         absorb(commits)
         setHasOlder(commits.length === FIRST_PAGE)
         readyRef.current = true
       })
-      .catch((err) => !cancelled && fail(err))
+      .catch((err) => !cancelled && setError(err))
       .finally(() => !cancelled && setLoading(false))
     return () => {
       cancelled = true
     }
-  }, [gh, absorb, fail])
+  }, [gh, absorb, refreshProfiles])
 
   // Polling for new messages
   const poll = useCallback(async () => {
@@ -94,8 +119,9 @@ export default function Chat({ gh, me, onSettings, onLogout }) {
         if (unseen.length < res.commits.length || res.commits.length < POLL_PAGE) break
       }
       etagRef.current = newEtag
-      const incoming = absorb(fresh)
-      const fromOther = incoming.filter((m) => m.name !== me).length
+      const { incoming, profileChanged } = absorb(fresh)
+      if (profileChanged) await refreshProfiles()
+      const fromOther = incoming.filter((m) => m.authorId !== me.id).length
       if (fromOther && document.hidden) {
         unreadRef.current += fromOther
         document.title = `(${unreadRef.current}) ${TITLE}`
@@ -103,11 +129,11 @@ export default function Chat({ gh, me, onSettings, onLogout }) {
       }
       setError((e) => (e && e.status !== 401 ? null : e))
     } catch (err) {
-      fail(err)
+      setError(err)
     } finally {
       pollingRef.current = false
     }
-  }, [gh, me, absorb, fail])
+  }, [gh, me.id, absorb, refreshProfiles])
 
   useEffect(() => {
     let timer
@@ -135,6 +161,8 @@ export default function Chat({ gh, me, onSettings, onLogout }) {
     }
   }, [poll])
 
+  const visible = useMemo(() => messages.filter((m) => !deleted.has(m.id)), [messages, deleted])
+
   // Scroll handling
   const scrollToBottom = useCallback(() => {
     const el = listRef.current
@@ -150,7 +178,7 @@ export default function Chat({ gh, me, onSettings, onLogout }) {
     } else if (stickRef.current) {
       el.scrollTop = el.scrollHeight
     }
-  }, [messages])
+  }, [visible])
 
   const onMediaLoad = useCallback(() => {
     if (stickRef.current) scrollToBottom()
@@ -170,7 +198,7 @@ export default function Chat({ gh, me, onSettings, onLogout }) {
       absorb(unseen)
       setHasOlder(commits.length === FIRST_PAGE && unseen.length > 0)
     } catch (err) {
-      fail(err)
+      setError(err)
     } finally {
       setLoadingOlder(false)
     }
@@ -182,33 +210,57 @@ export default function Chat({ gh, me, onSettings, onLogout }) {
       const prepared = await prepareFile(file)
       const id = crypto.randomUUID()
       const path = mediaPath(id, new Date().toISOString(), prepared.ext)
-      const upload = await gh.createFile(path, await blobToBase64(prepared.blob), `📎 ${me}: ${path}`)
+      const upload = await gh.createFile(path, await blobToBase64(prepared.blob), `📎 ${myName}: ${path}`)
       knownShasRef.current.add(upload.commit.sha)
       seedMedia(path, prepared.blob)
       media = { path, type: prepared.kind }
     }
-    const msg = newMessage({ name: me, text: body, media, gif: gifUrl })
+    const msg = newMessage({ author: me.id, name: myName, text: body, media, gif: gifUrl })
     const json = new Blob([JSON.stringify(msg, null, 2)], { type: 'application/json' })
     const res = await gh.createFile(messagePath(msg), await blobToBase64(json), commitMessage(msg))
     knownShasRef.current.add(res.commit.sha)
     stickRef.current = true
-    setMessages((prev) => [...prev, { ...msg, sha: res.commit.sha }].sort(byTime))
+    setMessages((prev) => [...prev, { ...msg, type: 'message', sha: res.commit.sha }].sort(byTime))
   }
 
+  const remove = useCallback(
+    async (m) => {
+      const res = await gh.deleteFile(messagePath(m), deleteCommitMessage(m, myName))
+      if (res) knownShasRef.current.add(res.commit.sha)
+      setDeleted((prev) => new Set([...prev, m.id]))
+      setSelected(null)
+      if (m.media?.path) {
+        gh.deleteFile(m.media.path, `🗑 ${myName}: ${m.media.path}`)
+          .then((r) => r && knownShasRef.current.add(r.commit.sha))
+          .catch(() => {})
+      }
+    },
+    [gh, myName],
+  )
+
   const rows = []
-  messages.forEach((m, i) => {
-    const prev = messages[i - 1]
+  let prevAuthor = null
+  visible.forEach((m, i) => {
+    const prev = visible[i - 1]
     const date = new Date(m.createdAt)
+    const author = resolveAuthor(people, m) ?? `name:${m.name}`
     const newDay = !prev || new Date(prev.createdAt).toDateString() !== date.toDateString()
     if (newDay) rows.push(<div key={`d${m.id}`} className="day">{dayLabel(date)}</div>)
-    const startsGroup = newDay || prev.name !== m.name || date - new Date(prev.createdAt) > GROUP_GAP_MS
+    const startsGroup = newDay || prevAuthor !== author || date - new Date(prev.createdAt) > GROUP_GAP_MS
+    prevAuthor = author
+    const mine = author === me.id
     rows.push(
       <Message
         key={m.id}
         m={m}
         gh={gh}
-        mine={m.name === me}
+        authorName={people[author]?.name ?? m.name}
+        mine={mine}
+        canDelete={mine || !m.authorId}
+        selected={selected === m.id}
         showHeader={startsGroup}
+        onSelect={setSelected}
+        onDelete={remove}
         onOpen={setLightbox}
         onMediaLoad={onMediaLoad}
       />,
@@ -219,31 +271,37 @@ export default function Chat({ gh, me, onSettings, onLogout }) {
     <div className="app">
       <header className="topbar">
         <div className="topbar-title">{TITLE}</div>
-        <div className="topbar-me">
-          <button className="link" onClick={onSettings}>{me}</button>
-          <button className="link" onClick={onLogout}>Odhlásit</button>
-        </div>
+        <button className="topbar-me link" onClick={() => setShowSettings(true)}>
+          {myName} ⚙︎
+        </button>
       </header>
 
       {error && (
         <div className="banner">
           <span>{error.message}</span>
           {error.status === 401 || error.status === 404 ? (
-            <button className="link" onClick={onSettings}>Nastavení</button>
+            <button className="link" onClick={onChangeToken}>Změnit token</button>
           ) : (
             <button className="link" onClick={() => setError(null)}>✕</button>
           )}
         </div>
       )}
 
-      <main className="list" ref={listRef} onScroll={onScroll}>
+      <main
+        className="list"
+        ref={listRef}
+        onScroll={onScroll}
+        onClick={(e) => {
+          if (selected && !e.target.closest('.msg-actions')) setSelected(null)
+        }}
+      >
         {loading && <div className="spinner" />}
         {hasOlder && (
           <button className="btn btn-ghost older" onClick={loadOlder} disabled={loadingOlder}>
             {loadingOlder ? 'Načítám…' : 'Načíst starší zprávy'}
           </button>
         )}
-        {!loading && !error && !messages.length && <p className="muted center">Zatím tu nic není. Napiš první zprávu 👋</p>}
+        {!loading && !error && !visible.length && <p className="muted center">Zatím tu nic není. Napiš první zprávu 👋</p>}
         {rows}
       </main>
 
@@ -253,6 +311,21 @@ export default function Chat({ gh, me, onSettings, onLogout }) {
         <div className="lightbox" onClick={() => setLightbox(null)}>
           <img src={lightbox} alt="" />
         </div>
+      )}
+
+      {showSettings && (
+        <Settings
+          gh={gh}
+          me={me}
+          name={myName}
+          onRenamed={(p) => {
+            setPeople(p)
+            onNameChange(p[me.id]?.name ?? myName)
+          }}
+          onChangeToken={onChangeToken}
+          onLogout={onLogout}
+          onClose={() => setShowSettings(false)}
+        />
       )}
     </div>
   )

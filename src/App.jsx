@@ -6,19 +6,26 @@ import Chat from './components/Chat.jsx'
 
 export default function App() {
   const [settings, setSettings] = useState(loadSettings)
-  const [editing, setEditing] = useState(false)
+  const [changingToken, setChangingToken] = useState(false)
 
-  const gh = useMemo(() => (settings ? createGitHub(settings) : null), [settings])
+  const gh = useMemo(
+    () => (settings ? createGitHub({ token: settings.token, repo: settings.repo }) : null),
+    [settings?.token, settings?.repo],
+  )
 
-  if (!settings || editing) {
+  const update = (s) => {
+    saveSettings(s)
+    setSettings(s)
+  }
+
+  if (!settings?.profileId || changingToken) {
     return (
       <Setup
         initial={settings}
-        onCancel={settings ? () => setEditing(false) : null}
+        onCancel={settings?.profileId ? () => setChangingToken(false) : null}
         onDone={(s) => {
-          saveSettings(s)
-          setSettings(s)
-          setEditing(false)
+          update(s)
+          setChangingToken(false)
         }}
       />
     )
@@ -26,10 +33,11 @@ export default function App() {
 
   return (
     <Chat
-      key={`${settings.repo}|${settings.token}`}
+      key={`${settings.repo}|${settings.token}|${settings.profileId}`}
       gh={gh}
-      me={settings.name}
-      onSettings={() => setEditing(true)}
+      me={{ id: settings.profileId, name: settings.name }}
+      onNameChange={(name) => update({ ...settings, name })}
+      onChangeToken={() => setChangingToken(true)}
       onLogout={() => {
         clearSettings()
         setSettings(null)

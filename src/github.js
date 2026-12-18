@@ -100,6 +100,47 @@ export function createGitHub({ token, repo }) {
       }
     },
 
+    /** Writes a file; pass the current blob sha to overwrite. A stale sha throws GitHubError 409. */
+    async writeFile(path, base64, message, sha) {
+      const res = await req(`/repos/${repo}/contents/${encodePath(path)}`, {
+        method: 'PUT',
+        body: { message, content: base64, ...(sha ? { sha } : {}) },
+      })
+      if (res.ok) return res.json()
+      if (res.status === 422 && !sha) throw new GitHubError(409, 'Soubor mezitím vznikl.')
+      throw await toError(res)
+    },
+
+    /** Reads a JSON file. Returns { data: null, sha: null } when it does not exist yet. */
+    async readJson(path) {
+      const res = await req(`/repos/${repo}/contents/${encodePath(path)}`)
+      if (res.status === 404) return { data: null, sha: null }
+      if (!res.ok) throw await toError(res)
+      const file = await res.json()
+      const bytes = Uint8Array.from(atob(file.content.replace(/\n/g, '')), (c) => c.charCodeAt(0))
+      return { data: JSON.parse(new TextDecoder().decode(bytes)), sha: file.sha }
+    },
+
+    /** Deletes a file in its own commit. Returns null when the file is already gone. */
+    async deleteFile(path, message) {
+      for (let attempt = 0; ; attempt++) {
+        const meta = await req(`/repos/${repo}/contents/${encodePath(path)}`)
+        if (meta.status === 404) return null
+        if (!meta.ok) throw await toError(meta)
+        const { sha } = await meta.json()
+        const res = await req(`/repos/${repo}/contents/${encodePath(path)}`, {
+          method: 'DELETE',
+          body: { message, sha },
+        })
+        if (res.ok) return res.json()
+        if ((res.status === 409 || res.status >= 500) && attempt < 4) {
+          await sleep(400 + Math.random() * 800)
+          continue
+        }
+        throw await toError(res)
+      }
+    },
+
     async getRaw(path) {
       const res = await req(`/repos/${repo}/contents/${encodePath(path)}`, { raw: true })
       if (!res.ok) throw await toError(res)
@@ -107,3 +148,5 @@ export function createGitHub({ token, repo }) {
     },
   }
 }
+
+export const textToBase64 = (text) => blobToBase64(new Blob([text], { type: 'text/plain' }))
