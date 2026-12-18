@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { BUCKET, supabase } from '../supabase.js'
-import { prepareFile } from '../media.js'
+import { blobToBase64 } from '../github.js'
+import { prepareFile, seedMedia } from '../media.js'
+import { commitMessage, mediaPath, messagePath, newMessage, parseCommit } from '../messages.js'
 import Composer from './Composer.jsx'
 import Message from './Message.jsx'
 
-const PAGE = 50
-const SIGNED_URL_TTL = 60 * 60 * 24 * 7
+const FIRST_PAGE = 100
+const POLL_PAGE = 50
+const POLL_VISIBLE_MS = 5000
+const POLL_HIDDEN_MS = 30000
 const GROUP_GAP_MS = 5 * 60 * 1000
 const TITLE = 'DK & JM'
 
@@ -20,129 +23,117 @@ function dayLabel(date) {
   return dayFmt.format(date)
 }
 
-export default function Chat({ me }) {
-  const [profiles, setProfiles] = useState({ [me.id]: me })
+const byTime = (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
+
+export default function Chat({ gh, me, onSettings, onLogout }) {
   const [messages, setMessages] = useState([])
   const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState('')
+  const [error, setError] = useState(null)
   const [hasOlder, setHasOlder] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
-  const [urls, setUrls] = useState({})
   const [lightbox, setLightbox] = useState(null)
 
   const listRef = useRef(null)
   const stickRef = useRef(true)
   const prependRef = useRef(null)
-  const lastIdRef = useRef(0)
-  const pendingUrlsRef = useRef(new Set())
+  const knownShasRef = useRef(new Set())
+  const oldestDateRef = useRef(null)
+  const etagRef = useRef(null)
+  const pollingRef = useRef(false)
+  const readyRef = useRef(false)
   const unreadRef = useRef(0)
-  const profilesRef = useRef(profiles)
-  profilesRef.current = profiles
 
-  const merge = useCallback((incoming) => {
-    if (!incoming.length) return
-    setMessages((prev) => {
-      const map = new Map(prev.map((m) => [m.id, m]))
-      incoming.forEach((m) => map.set(m.id, m))
-      return [...map.values()].sort((a, b) => a.id - b.id)
+  const absorb = useCallback((commits) => {
+    commits.forEach((c) => {
+      knownShasRef.current.add(c.sha)
+      const d = c.commit?.committer?.date
+      if (d && (!oldestDateRef.current || d < oldestDateRef.current)) oldestDateRef.current = d
     })
+    const incoming = commits.map(parseCommit).filter(Boolean)
+    if (!incoming.length) return []
+    setMessages((prev) => {
+      const ids = new Set(prev.map((m) => m.id))
+      const added = incoming.filter((m) => !ids.has(m.id))
+      return added.length ? [...prev, ...added].sort(byTime) : prev
+    })
+    return incoming
   }, [])
 
-  const loadProfiles = useCallback(async () => {
-    const { data } = await supabase.from('profiles').select('id, name')
-    if (data) setProfiles(Object.fromEntries(data.map((p) => [p.id, p])))
-  }, [])
-
-  const fetchNewer = useCallback(async () => {
-    if (!lastIdRef.current) return
-    const { data } = await supabase
-      .from('messages')
-      .select('*')
-      .gt('id', lastIdRef.current)
-      .order('id', { ascending: true })
-    if (data) merge(data)
-  }, [merge])
-
-  useEffect(() => {
-    lastIdRef.current = messages.length ? messages[messages.length - 1].id : 0
-  }, [messages])
+  const fail = useCallback((err) => setError(err), [])
 
   // Initial load
   useEffect(() => {
     let cancelled = false
-    ;(async () => {
-      const [, { data, error }] = await Promise.all([
-        loadProfiles(),
-        supabase.from('messages').select('*').order('id', { ascending: false }).limit(PAGE),
-      ])
-      if (cancelled) return
-      if (error) setLoadError(error.message)
-      else {
-        merge(data.reverse())
-        setHasOlder(data.length === PAGE)
-      }
-      setLoading(false)
-    })()
+    gh.listCommits({ perPage: FIRST_PAGE })
+      .then(({ commits }) => {
+        if (cancelled) return
+        absorb(commits)
+        setHasOlder(commits.length === FIRST_PAGE)
+        readyRef.current = true
+      })
+      .catch((err) => !cancelled && fail(err))
+      .finally(() => !cancelled && setLoading(false))
     return () => {
       cancelled = true
     }
-  }, [loadProfiles, merge])
+  }, [gh, absorb, fail])
 
-  // Realtime + catch-up after the app comes back from background
+  // Polling for new messages
+  const poll = useCallback(async () => {
+    if (!readyRef.current || pollingRef.current) return
+    pollingRef.current = true
+    try {
+      const fresh = []
+      let newEtag = etagRef.current
+      for (let page = 1; page <= 10; page++) {
+        const res = await gh.listCommits({ perPage: POLL_PAGE, page, etag: page === 1 ? etagRef.current : undefined })
+        if (res.status === 304) break
+        if (page === 1) newEtag = res.etag
+        const unseen = res.commits.filter((c) => !knownShasRef.current.has(c.sha))
+        fresh.push(...unseen)
+        if (unseen.length < res.commits.length || res.commits.length < POLL_PAGE) break
+      }
+      etagRef.current = newEtag
+      const incoming = absorb(fresh)
+      const fromOther = incoming.filter((m) => m.name !== me).length
+      if (fromOther && document.hidden) {
+        unreadRef.current += fromOther
+        document.title = `(${unreadRef.current}) ${TITLE}`
+        navigator.setAppBadge?.(unreadRef.current).catch(() => {})
+      }
+      setError((e) => (e && e.status !== 401 ? null : e))
+    } catch (err) {
+      fail(err)
+    } finally {
+      pollingRef.current = false
+    }
+  }, [gh, me, absorb, fail])
+
   useEffect(() => {
-    const channel = supabase
-      .channel('messages')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
-        const m = payload.new
-        merge([m])
-        if (!profilesRef.current[m.user_id]) loadProfiles()
-        if (m.user_id !== me.id && document.hidden) {
-          unreadRef.current += 1
-          document.title = `(${unreadRef.current}) ${TITLE}`
-          navigator.setAppBadge?.(unreadRef.current).catch(() => {})
-        }
-      })
-      .subscribe((status) => {
-        if (status === 'SUBSCRIBED') fetchNewer()
-      })
+    let timer
+    const schedule = () => {
+      timer = setTimeout(async () => {
+        await poll()
+        schedule()
+      }, document.hidden ? POLL_HIDDEN_MS : POLL_VISIBLE_MS)
+    }
+    schedule()
 
     const onVisible = () => {
       if (document.hidden) return
       unreadRef.current = 0
       document.title = TITLE
       navigator.clearAppBadge?.().catch(() => {})
-      fetchNewer()
+      poll()
     }
     document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('online', fetchNewer)
+    window.addEventListener('online', poll)
     return () => {
-      supabase.removeChannel(channel)
+      clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('online', fetchNewer)
+      window.removeEventListener('online', poll)
     }
-  }, [me.id, merge, fetchNewer, loadProfiles])
-
-  // Signed URLs for stored media
-  useEffect(() => {
-    const missing = messages
-      .map((m) => m.media_path)
-      .filter((p) => p && !(p in urls) && !pendingUrlsRef.current.has(p))
-    if (!missing.length) return
-    missing.forEach((p) => pendingUrlsRef.current.add(p))
-    supabase.storage
-      .from(BUCKET)
-      .createSignedUrls(missing, SIGNED_URL_TTL)
-      .then(({ data }) => {
-        setUrls((u) => {
-          const next = { ...u }
-          missing.forEach((p) => {
-            next[p] = data?.find((d) => d.path === p)?.signedUrl ?? null
-          })
-          return next
-        })
-      })
-      .finally(() => missing.forEach((p) => pendingUrlsRef.current.delete(p)))
-  }, [messages, urls])
+  }, [poll])
 
   // Scroll handling
   const scrollToBottom = useCallback(() => {
@@ -171,61 +162,53 @@ export default function Chat({ me }) {
   }
 
   async function loadOlder() {
-    if (!messages.length) return
     setLoadingOlder(true)
-    const { data } = await supabase
-      .from('messages')
-      .select('*')
-      .lt('id', messages[0].id)
-      .order('id', { ascending: false })
-      .limit(PAGE)
-    setLoadingOlder(false)
-    if (!data) return
-    prependRef.current = listRef.current.scrollHeight - listRef.current.scrollTop
-    merge(data.reverse())
-    setHasOlder(data.length === PAGE)
+    try {
+      const { commits } = await gh.listCommits({ perPage: FIRST_PAGE, until: oldestDateRef.current })
+      const unseen = commits.filter((c) => !knownShasRef.current.has(c.sha))
+      prependRef.current = listRef.current.scrollHeight - listRef.current.scrollTop
+      absorb(unseen)
+      setHasOlder(commits.length === FIRST_PAGE && unseen.length > 0)
+    } catch (err) {
+      fail(err)
+    } finally {
+      setLoadingOlder(false)
+    }
   }
 
   async function send({ body, file, gifUrl }) {
-    let media = {}
+    let media = null
     if (file) {
       const prepared = await prepareFile(file)
-      const path = `${me.id}/${crypto.randomUUID()}.${prepared.ext}`
-      const { error } = await supabase.storage
-        .from(BUCKET)
-        .upload(path, prepared.blob, { contentType: prepared.type, cacheControl: '31536000' })
-      if (error) throw new Error(`Nahrání selhalo: ${error.message}`)
-      if (file instanceof File) setUrls((u) => ({ ...u, [path]: URL.createObjectURL(prepared.blob) }))
-      media = { media_path: path, media_type: prepared.kind }
-    } else if (gifUrl) {
-      media = { media_url: gifUrl, media_type: 'gif' }
+      const id = crypto.randomUUID()
+      const path = mediaPath(id, new Date().toISOString(), prepared.ext)
+      const upload = await gh.createFile(path, await blobToBase64(prepared.blob), `📎 ${me}: ${path}`)
+      knownShasRef.current.add(upload.commit.sha)
+      seedMedia(path, prepared.blob)
+      media = { path, type: prepared.kind }
     }
-    const { data, error } = await supabase
-      .from('messages')
-      .insert({ body: body || null, ...media })
-      .select()
-      .single()
-    if (error) throw new Error(`Zprávu se nepodařilo odeslat: ${error.message}`)
+    const msg = newMessage({ name: me, text: body, media, gif: gifUrl })
+    const json = new Blob([JSON.stringify(msg, null, 2)], { type: 'application/json' })
+    const res = await gh.createFile(messagePath(msg), await blobToBase64(json), commitMessage(msg))
+    knownShasRef.current.add(res.commit.sha)
     stickRef.current = true
-    merge([data])
+    setMessages((prev) => [...prev, { ...msg, sha: res.commit.sha }].sort(byTime))
   }
 
   const rows = []
   messages.forEach((m, i) => {
     const prev = messages[i - 1]
-    const date = new Date(m.created_at)
-    const newDay = !prev || new Date(prev.created_at).toDateString() !== date.toDateString()
+    const date = new Date(m.createdAt)
+    const newDay = !prev || new Date(prev.createdAt).toDateString() !== date.toDateString()
     if (newDay) rows.push(<div key={`d${m.id}`} className="day">{dayLabel(date)}</div>)
-    const startsGroup =
-      newDay || prev.user_id !== m.user_id || date - new Date(prev.created_at) > GROUP_GAP_MS
+    const startsGroup = newDay || prev.name !== m.name || date - new Date(prev.createdAt) > GROUP_GAP_MS
     rows.push(
       <Message
         key={m.id}
         m={m}
-        mine={m.user_id === me.id}
-        author={profiles[m.user_id]?.name ?? '…'}
+        gh={gh}
+        mine={m.name === me}
         showHeader={startsGroup}
-        url={m.media_path ? urls[m.media_path] : m.media_url}
         onOpen={setLightbox}
         onMediaLoad={onMediaLoad}
       />,
@@ -237,20 +220,30 @@ export default function Chat({ me }) {
       <header className="topbar">
         <div className="topbar-title">{TITLE}</div>
         <div className="topbar-me">
-          <span>{me.name}</span>
-          <button className="link" onClick={() => supabase.auth.signOut()}>Odhlásit</button>
+          <button className="link" onClick={onSettings}>{me}</button>
+          <button className="link" onClick={onLogout}>Odhlásit</button>
         </div>
       </header>
 
+      {error && (
+        <div className="banner">
+          <span>{error.message}</span>
+          {error.status === 401 || error.status === 404 ? (
+            <button className="link" onClick={onSettings}>Nastavení</button>
+          ) : (
+            <button className="link" onClick={() => setError(null)}>✕</button>
+          )}
+        </div>
+      )}
+
       <main className="list" ref={listRef} onScroll={onScroll}>
         {loading && <div className="spinner" />}
-        {loadError && <p className="error center">Nepodařilo se načíst zprávy: {loadError}</p>}
         {hasOlder && (
           <button className="btn btn-ghost older" onClick={loadOlder} disabled={loadingOlder}>
             {loadingOlder ? 'Načítám…' : 'Načíst starší zprávy'}
           </button>
         )}
-        {!loading && !loadError && !messages.length && <p className="muted center">Zatím tu nic není. Napiš první zprávu 👋</p>}
+        {!loading && !error && !messages.length && <p className="muted center">Zatím tu nic není. Napiš první zprávu 👋</p>}
         {rows}
       </main>
 

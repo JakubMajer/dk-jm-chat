@@ -1,68 +1,39 @@
-import { useEffect, useState } from 'react'
-import { isConfigured, supabase } from './supabase.js'
-import Login from './components/Login.jsx'
-import NameSetup from './components/NameSetup.jsx'
+import { useMemo, useState } from 'react'
+import { clearSettings, loadSettings, saveSettings } from './config.js'
+import { createGitHub } from './github.js'
+import Setup from './components/Setup.jsx'
 import Chat from './components/Chat.jsx'
 
-function Centered({ children }) {
-  return <div className="centered">{children}</div>
-}
-
 export default function App() {
-  const [session, setSession] = useState(undefined)
-  const [profile, setProfile] = useState(undefined)
-  const [profileError, setProfileError] = useState('')
+  const [settings, setSettings] = useState(loadSettings)
+  const [editing, setEditing] = useState(false)
 
-  useEffect(() => {
-    if (!supabase) return
-    supabase.auth.getSession().then(({ data }) => setSession(data.session))
-    const { data } = supabase.auth.onAuthStateChange((_event, s) => setSession(s))
-    return () => data.subscription.unsubscribe()
-  }, [])
+  const gh = useMemo(() => (settings ? createGitHub(settings) : null), [settings])
 
-  const userId = session?.user?.id
-
-  useEffect(() => {
-    if (!userId) {
-      setProfile(undefined)
-      return
-    }
-    let cancelled = false
-    setProfileError('')
-    supabase
-      .from('profiles')
-      .select('id, name')
-      .eq('id', userId)
-      .maybeSingle()
-      .then(({ data, error }) => {
-        if (cancelled) return
-        if (error) setProfileError(error.message)
-        else setProfile(data ?? null)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [userId])
-
-  if (!isConfigured) {
+  if (!settings || editing) {
     return (
-      <Centered>
-        <h1>Chybí nastavení</h1>
-        <p>Doplň <code>VITE_SUPABASE_URL</code> a <code>VITE_SUPABASE_ANON_KEY</code> (viz README).</p>
-      </Centered>
+      <Setup
+        initial={settings}
+        onCancel={settings ? () => setEditing(false) : null}
+        onDone={(s) => {
+          saveSettings(s)
+          setSettings(s)
+          setEditing(false)
+        }}
+      />
     )
   }
-  if (session === undefined) return <Centered><div className="spinner" /></Centered>
-  if (!session) return <Login />
-  if (profileError) {
-    return (
-      <Centered>
-        <p className="error">Nepodařilo se načíst profil: {profileError}</p>
-        <button className="btn" onClick={() => supabase.auth.signOut()}>Odhlásit</button>
-      </Centered>
-    )
-  }
-  if (profile === undefined) return <Centered><div className="spinner" /></Centered>
-  if (profile === null) return <NameSetup userId={userId} onDone={setProfile} />
-  return <Chat me={profile} />
+
+  return (
+    <Chat
+      key={`${settings.repo}|${settings.token}`}
+      gh={gh}
+      me={settings.name}
+      onSettings={() => setEditing(true)}
+      onLogout={() => {
+        clearSettings()
+        setSettings(null)
+      }}
+    />
+  )
 }

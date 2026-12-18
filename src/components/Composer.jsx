@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { GIPHY_KEY } from '../supabase.js'
+import { GIPHY_KEY } from '../config.js'
 import GifPicker from './GifPicker.jsx'
 
 const EmojiPicker = lazy(() => import('emoji-picker-react'))

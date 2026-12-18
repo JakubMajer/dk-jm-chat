@@ -1,4 +1,5 @@
-import { memo } from 'react'
+import { memo, useEffect, useState } from 'react'
+import { loadMedia } from '../media.js'
 
 const timeFmt = new Intl.DateTimeFormat('cs-CZ', { hour: '2-digit', minute: '2-digit' })
 const URL_RE = /(https?:\/\/[^\s]+)/g
@@ -20,33 +21,53 @@ function Linkified({ text }) {
   )
 }
 
-function Media({ m, url, onOpen, onMediaLoad }) {
+function useMediaUrl(gh, path) {
+  const [state, setState] = useState({ url: undefined })
+  useEffect(() => {
+    if (!path) return
+    let cancelled = false
+    loadMedia(gh, path).then(
+      (url) => !cancelled && setState({ url }),
+      () => !cancelled && setState({ url: null }),
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [gh, path])
+  return state.url
+}
+
+function Media({ gh, m, onOpen, onMediaLoad }) {
+  const stored = useMediaUrl(gh, m.media?.path)
+  const url = m.gif || stored
+  const type = m.gif ? 'gif' : m.media.type
+
   if (url === undefined) return <div className="media-placeholder"><div className="spinner" /></div>
   if (url === null) return <div className="media-placeholder">Soubor nelze načíst</div>
-  if (m.media_type === 'video') {
+  if (type === 'video') {
     return <video className="media" src={url} controls playsInline preload="metadata" onLoadedMetadata={onMediaLoad} />
   }
   return <img className="media" src={url} alt="" loading="lazy" onLoad={onMediaLoad} onClick={() => onOpen(url)} />
 }
 
-function Message({ m, mine, author, showHeader, url, onOpen, onMediaLoad }) {
-  const hasMedia = Boolean(m.media_path || m.media_url)
-  const big = !hasMedia && isEmojiOnly(m.body)
-  const time = timeFmt.format(new Date(m.created_at))
+function Message({ m, gh, mine, showHeader, onOpen, onMediaLoad }) {
+  const hasMedia = Boolean(m.media || m.gif)
+  const big = !hasMedia && isEmojiOnly(m.text)
+  const time = timeFmt.format(new Date(m.createdAt))
 
   return (
     <div className={`msg ${mine ? 'mine' : 'theirs'} ${showHeader ? 'first' : ''}`}>
       {showHeader && (
         <div className="msg-head">
-          <span className="msg-author">{author}</span>
+          <span className="msg-author">{m.name}</span>
           <span className="msg-time">{time}</span>
         </div>
       )}
       <div className={`bubble ${big ? 'bubble-emoji' : ''} ${hasMedia ? 'bubble-media' : ''}`} title={time}>
-        {hasMedia && <Media m={m} url={url} onOpen={onOpen} onMediaLoad={onMediaLoad} />}
-        {m.body && (
+        {hasMedia && <Media gh={gh} m={m} onOpen={onOpen} onMediaLoad={onMediaLoad} />}
+        {m.text && (
           <div className="msg-text">
-            <Linkified text={m.body} />
+            <Linkified text={m.text} />
           </div>
         )}
       </div>

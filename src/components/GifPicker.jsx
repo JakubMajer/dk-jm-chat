@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { GIPHY_KEY } from '../supabase.js'
+import { GIPHY_KEY } from '../config.js'
 
 export default function GifPicker({ onPick }) {
   const [q, setQ] = useState('')
