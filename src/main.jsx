@@ -3,6 +3,14 @@ import { createRoot } from 'react-dom/client'
 import { registerSW } from 'virtual:pwa-register'
 import App from './App.jsx'
 import './styles.css'
+import { applyTheme } from './theme.js'
+
+applyTheme()
+
+if (import.meta.env.DEV && location.search.includes('mock')) {
+  const { installMock } = await import('./dev-mock.js')
+  installMock()
+}
 
 registerSW({ immediate: true })
 

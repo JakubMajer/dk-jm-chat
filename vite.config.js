@@ -14,7 +14,7 @@ export default defineConfig({
         short_name: 'DK & JM',
         description: 'Soukromý chat pro dva',
         lang: 'cs',
-        theme_color: '#1f6feb',
+        theme_color: '#ffffff',
         background_color: '#ffffff',
         display: 'standalone',
         start_url: '.',

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown } from 'lucide-react'
 import { blobToBase64 } from '../github.js'
 import { prepareFile, seedMedia } from '../media.js'
 import { commitMessage, deleteCommitMessage, mediaPath, messagePath, newMessage, parseCommit } from '../messages.js'
@@ -27,10 +28,11 @@ function dayLabel(date) {
 
 const byTime = (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
 
-export default function Chat({ gh, me, onNameChange, onChangeToken, onLogout }) {
+export default function Chat({ gh, me, onNameChange, onProfileMissing, onChangeToken, onLogout }) {
   const [messages, setMessages] = useState([])
   const [deleted, setDeleted] = useState(() => new Set())
   const [people, setPeople] = useState({})
+  const [peopleLoaded, setPeopleLoaded] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [hasOlder, setHasOlder] = useState(false)
@@ -54,8 +56,14 @@ export default function Chat({ gh, me, onNameChange, onChangeToken, onLogout }) 
   const refreshProfiles = useCallback(async () => {
     const p = await loadProfiles(gh)
     setPeople(p)
+    setPeopleLoaded(true)
     return p
   }, [gh])
+
+  // My profile was deleted (e.g. on another device) → back to "Kdo jsi?".
+  useEffect(() => {
+    if (peopleLoaded && !people[me.id]) onProfileMissing()
+  }, [peopleLoaded, people, me.id, onProfileMissing])
 
   // Keep the cached name in settings in step with profiles.json (e.g. renamed on another device).
   useEffect(() => {
@@ -256,7 +264,7 @@ export default function Chat({ gh, me, onNameChange, onChangeToken, onLogout }) 
         gh={gh}
         authorName={people[author]?.name ?? m.name}
         mine={mine}
-        canDelete={mine || !m.authorId}
+        canDelete={mine || !m.authorId || (peopleLoaded && !people[m.authorId])}
         selected={selected === m.id}
         showHeader={startsGroup}
         onSelect={setSelected}
@@ -271,8 +279,10 @@ export default function Chat({ gh, me, onNameChange, onChangeToken, onLogout }) 
     <div className="app">
       <header className="topbar">
         <div className="topbar-title">{TITLE}</div>
-        <button className="topbar-me link" onClick={() => setShowSettings(true)}>
-          {myName} ⚙︎
+        <button className="me-btn" onClick={() => setShowSettings(true)} aria-label="Nastavení">
+          <span className="avatar">{myName.trim().charAt(0).toUpperCase()}</span>
+          <span className="me-name">{myName}</span>
+          <ChevronDown size={18} strokeWidth={2} />
         </button>
       </header>
 
@@ -318,6 +328,8 @@ export default function Chat({ gh, me, onNameChange, onChangeToken, onLogout }) 
           gh={gh}
           me={me}
           name={myName}
+          people={people}
+          onPeopleChange={setPeople}
           onRenamed={(p) => {
             setPeople(p)
             onNameChange(p[me.id]?.name ?? myName)

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
+import { Trash2 } from 'lucide-react'
 import { createGitHub } from '../github.js'
 import { DEFAULT_REPO } from '../config.js'
-import { createProfile, loadProfiles } from '../profiles.js'
+import { createProfile, deleteProfile, loadProfiles } from '../profiles.js'
 
 const TOKEN_URL = 'https://github.com/settings/personal-access-tokens/new'
 
@@ -65,11 +66,56 @@ function TokenStep({ initial, onNext, onCancel }) {
   )
 }
 
+/** A person row with an inline two-step delete. */
+export function PersonRow({ name, onPick, onDelete }) {
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function remove() {
+    setBusy(true)
+    setError('')
+    try {
+      await onDelete()
+    } catch (err) {
+      setError(err.message)
+      setBusy(false)
+    }
+  }
+
+  if (confirming) {
+    return (
+      <div className="person confirm">
+        <span>Smazat profil <b>{name}</b>?</span>
+        <div className="person-actions">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirming(false)} disabled={busy}>Ne</button>
+          <button type="button" className="btn btn-danger btn-sm" onClick={remove} disabled={busy}>{busy ? 'Mažu…' : 'Smazat'}</button>
+        </div>
+        {error && <p className="error small">{error}</p>}
+      </div>
+    )
+  }
+
+  return (
+    <div className="person">
+      {onPick ? (
+        <button type="button" className="btn btn-ghost person-main" onClick={onPick}>Jsem {name}</button>
+      ) : (
+        <span className="person-main person-label">{name}</span>
+      )}
+      <button type="button" className="icon-btn" onClick={() => setConfirming(true)} aria-label={`Smazat profil ${name}`}>
+        <Trash2 size={20} strokeWidth={1.75} />
+      </button>
+    </div>
+  )
+}
+
 function WhoStep({ access, suggestedName, onDone, onBack }) {
   const [people, setPeople] = useState(null)
   const [name, setName] = useState(suggestedName ?? '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const gh = createGitHub(access)
 
   useEffect(() => {
     loadProfiles(createGitHub(access)).then(setPeople, (err) => setError(err.message))
@@ -80,7 +126,7 @@ function WhoStep({ access, suggestedName, onDone, onBack }) {
     setBusy(true)
     setError('')
     try {
-      const { id } = await createProfile(createGitHub(access), name.trim())
+      const { id } = await createProfile(gh, name.trim())
       onDone({ profileId: id, name: name.trim() })
     } catch (err) {
       setError(err.message)
@@ -97,9 +143,12 @@ function WhoStep({ access, suggestedName, onDone, onBack }) {
       {existing.length > 0 && (
         <div className="who-list">
           {existing.map(([id, p]) => (
-            <button type="button" key={id} className="btn btn-ghost" onClick={() => onDone({ profileId: id, name: p.name })}>
-              Jsem {p.name}
-            </button>
+            <PersonRow
+              key={id}
+              name={p.name}
+              onPick={() => onDone({ profileId: id, name: p.name })}
+              onDelete={async () => setPeople(await deleteProfile(gh, id))}
+            />
           ))}
         </div>
       )}
@@ -121,7 +170,9 @@ function WhoStep({ access, suggestedName, onDone, onBack }) {
 
 /** First-run flow: token → who are you. Also used to change the token later. */
 export default function Setup({ initial, onDone, onCancel }) {
-  const [access, setAccess] = useState(null)
+  const [access, setAccess] = useState(() =>
+    initial?.token && !initial.profileId ? { token: initial.token, repo: initial.repo } : null,
+  )
 
   return (
     <div className="centered">

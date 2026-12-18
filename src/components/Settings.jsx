@@ -1,11 +1,21 @@
 import { useState } from 'react'
-import { renameProfile } from '../profiles.js'
+import { Moon, Smartphone, Sun, X } from 'lucide-react'
+import { deleteProfile, renameProfile } from '../profiles.js'
+import { useTheme } from '../theme.js'
+import { PersonRow } from './Setup.jsx'
 
-export default function Settings({ gh, me, name: currentName, onRenamed, onChangeToken, onLogout, onClose }) {
+const THEMES = [
+  { value: 'system', label: 'Podle telefonu', Icon: Smartphone },
+  { value: 'light', label: 'Světlý', Icon: Sun },
+  { value: 'dark', label: 'Tmavý', Icon: Moon },
+]
+
+export default function Settings({ gh, me, name: currentName, people, onPeopleChange, onRenamed, onChangeToken, onLogout, onClose }) {
   const [name, setName] = useState(currentName)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
+  const { pref, setPref } = useTheme()
 
   async function rename(e) {
     e.preventDefault()
@@ -24,12 +34,16 @@ export default function Settings({ gh, me, name: currentName, onRenamed, onChang
     }
   }
 
+  const others = Object.entries(people).filter(([id]) => id !== me.id)
+
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-head">
           <h2>Nastavení</h2>
-          <button className="icon-btn" onClick={onClose} aria-label="Zavřít">✕</button>
+          <button className="icon-btn" onClick={onClose} aria-label="Zavřít">
+            <X size={22} strokeWidth={1.75} />
+          </button>
         </div>
 
         <form className="sheet-section" onSubmit={rename}>
@@ -46,9 +60,34 @@ export default function Settings({ gh, me, name: currentName, onRenamed, onChang
         </form>
 
         <div className="sheet-section">
-          <p className="muted small">
-            Zprávu smažeš tak, že ji podržíš prstem (na počítači pravé tlačítko myši).
-          </p>
+          <span className="section-label">Vzhled</span>
+          <div className="segmented" role="radiogroup" aria-label="Vzhled">
+            {THEMES.map(({ value, label, Icon }) => (
+              <button
+                key={value}
+                role="radio"
+                aria-checked={pref === value}
+                className={pref === value ? 'active' : ''}
+                onClick={() => setPref(value)}
+              >
+                <Icon size={18} strokeWidth={1.75} />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {others.length > 0 && (
+          <div className="sheet-section">
+            <span className="section-label">Další lidé v chatu</span>
+            {others.map(([id, p]) => (
+              <PersonRow key={id} name={p.name} onDelete={async () => onPeopleChange(await deleteProfile(gh, id))} />
+            ))}
+          </div>
+        )}
+
+        <div className="sheet-section">
+          <p className="muted small">Zprávu smažeš tak, že ji podržíš prstem (na počítači pravé tlačítko myši).</p>
           <button className="btn btn-ghost" onClick={onChangeToken}>Změnit token</button>
           <button className="btn btn-ghost danger" onClick={onLogout}>Odhlásit z tohoto zařízení</button>
         </div>

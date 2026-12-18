@@ -10,13 +10,14 @@ export async function loadProfiles(gh) {
 
 /** Read-modify-write of profiles.json, retried when the other person changed it at the same moment. */
 async function updateProfiles(gh, mutate, subject) {
+  const subjectOf = typeof subject === 'function' ? subject : () => subject
   for (let attempt = 0; ; attempt++) {
     const { data, sha } = await gh.readJson(PATH)
     const people = { ...(data?.people ?? {}) }
     mutate(people)
     try {
       const content = await textToBase64(JSON.stringify({ v: 1, people }, null, 2) + '\n')
-      await gh.writeFile(PATH, content, profileCommitMessage(subject), sha)
+      await gh.writeFile(PATH, content, profileCommitMessage(subjectOf(people)), sha)
       return people
     } catch (err) {
       if (err.status === 409 && attempt < 4) continue
@@ -49,4 +50,12 @@ export function resolveAuthor(people, msg) {
     if (p.name === msg.name || p.aliases?.includes(msg.name)) return id
   }
   return null
+}
+
+export function deleteProfile(gh, id) {
+  let name = ''
+  return updateProfiles(gh, (p) => {
+    name = p[id]?.name ?? ''
+    delete p[id]
+  }, () => `Smazán profil ${name || id}`)
 }

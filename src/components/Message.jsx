@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react'
+import { Trash2 } from 'lucide-react'
 import { loadMedia } from '../media.js'
 
 const LONG_PRESS_MS = 450
@@ -128,7 +129,7 @@ function Message({ m, gh, authorName, mine, canDelete, selected, showHeader, onS
         <div className="msg-actions">
           <button className="btn btn-ghost btn-sm" onClick={() => onSelect(null)} disabled={deleting}>Zrušit</button>
           <button className="btn btn-danger btn-sm" onClick={confirmDelete} disabled={deleting}>
-            {deleting ? 'Mažu…' : '🗑 Smazat'}
+            {deleting ? 'Mažu…' : (<><Trash2 size={16} strokeWidth={2} /> Smazat</>)}
           </button>
         </div>
       )}

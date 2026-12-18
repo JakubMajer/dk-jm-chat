@@ -37,6 +37,7 @@ export default function App() {
       gh={gh}
       me={{ id: settings.profileId, name: settings.name }}
       onNameChange={(name) => update({ ...settings, name })}
+      onProfileMissing={() => update({ token: settings.token, repo: settings.repo, name: settings.name })}
       onChangeToken={() => setChangingToken(true)}
       onLogout={() => {
         clearSettings()
