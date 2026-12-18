@@ -54,8 +54,21 @@ export function createGitHub({ token, repo }) {
 
     async getRepo() {
       const res = await req(`/repos/${repo}`)
-      if (!res.ok) throw await toError(res)
-      return res.json()
+      if (res.ok) return res.json()
+      if (res.status !== 404) throw await toError(res)
+
+      const user = await req('/user')
+      if (!user.ok) throw await toError(user)
+      const login = (await user.json()).login
+      const list = await req('/user/repos?per_page=100&affiliation=owner,collaborator')
+      const names = list.ok ? (await list.json()).map((r) => r.full_name) : []
+      throw new GitHubError(
+        404,
+        `Token (účet ${login}) nemá přístup k repozitáři ${repo}. ` +
+          (names.length
+            ? `Má přístup jen k: ${names.join(', ')}.`
+            : 'Nemá přístup k žádnému soukromému repozitáři – v nastavení tokenu vyber v „Repository access“ tento repozitář.'),
+      )
     },
 
     /** Lists commits, newest first. An empty repository yields []. Returns status 304 when the ETag still matches. */
